@@ -1,38 +1,87 @@
-<div align="center">
-
 # Quant Systems Lab
 
-### A deterministic C++20 exchange simulator, profiled and tuned on bare-metal ARM64.
+**A deterministic C++20 exchange simulator: binary TCP order gateway, price-time-priority matching engine, UDP market-data feed, and an append-only log whose replay rebuilds byte-identical state.**
 
-Binary order gateway. Price-time-priority matching engine. Market-data feed. Append-only event log. Replayable recovery. Cross-language differential testing. Reproducible `perf` evidence.
-
-[![build](https://img.shields.io/github/actions/workflow/status/div0rce/quant-systems-lab/ci.yml?branch=main&label=CI&logo=github)](https://github.com/div0rce/quant-systems-lab/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/div0rce/quant-systems-lab/ci.yml?branch=main&label=CI&logo=github)](https://github.com/div0rce/quant-systems-lab/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/tag/div0rce/quant-systems-lab?label=release&sort=semver)](CHANGELOG.md)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus)](CMakeLists.txt)
-[![tests](https://img.shields.io/badge/tests-272%20passing-2ea44f)](tests/)
-[![sanitizers](https://img.shields.io/badge/ASan%20%C2%B7%20UBSan%20%C2%B7%20TSan-clean-2ea44f)](cmake/Sanitizers.cmake)
-[![determinism](https://img.shields.io/badge/replay-byte--identical-8957e5)](docs/invariants.md)
-[![license](https://img.shields.io/badge/license-MIT-3da639)](LICENSE)
+[![license](https://img.shields.io/github/license/div0rce/quant-systems-lab)](LICENSE)
 
-</div>
+The hard problem is making a low-latency engine you can also trust. The core is a pure state machine
+(integer-tick prices, logical time, no wall-clock reads), so any run can be reproduced from its log,
+and an independent OCaml implementation of the same rules checks the C++ engine's answers.
 
-> Clients send fixed-width binary orders over TCP. A gateway runs deterministic pre-trade risk
-> checks. A multi-symbol matching engine applies them and emits a strictly increasing event stream
-> that feeds a market-data publisher and an append-only log. Replaying that log on a fresh engine
-> rebuilds **byte-identical** state. The core is a pure state machine with **integer-tick prices**
-> and **zero wall-clock dependence**, so every run is reproducible and debuggable straight from the
-> log.
->
-> It is **not** a real exchange, a trading strategy, or connected to live markets, and it makes no
-> profitability or production-latency claims. See [honest limits](#honest-limits).
+## Highlights
+
+- **90.6 ns per order-book add/modify/cancel** and **16.1 ns per `NewOrder` encode + decode**.
+  In-process synthetic microbenchmark, Apple M2 (aarch64), Fedora Asahi Linux, GCC 16, Release.
+  No network, disk, or kernel path. Source: [`results/latest.txt`](results/latest.txt).
+- **p50 / p99 of 83 / 209 ns per new limit order** on a steady-state deep book (~512 resting
+  orders), same machine. Includes ~12 ns of clock-read overhead per op.
+  Source: [PERFORMANCE.md](PERFORMANCE.md).
+- **35% fewer allocations per order (4.09 to 2.67) and 6.8% fewer cycles per order** from v0.1.0 to
+  v0.2.2, found with `perf` and flamegraphs and measured with hardware counters on the same host and
+  harness.
+- **Cross-language differential testing.** CI replays 64 seeded command streams through the C++
+  engine and the OCaml oracle; a shrinker reduces any mismatch to a minimal case.
+- **6 CI jobs gate every pull request:** build and tests (272 passing), ASan + UBSan,
+  ThreadSanitizer on the concurrency tests, the OCaml verifier, the differential sweep, and a check
+  that GCC and Clang builds produce byte-identical fixtures.
+
+[![Matching-engine flamegraph](results/flamegraph.svg)](results/flamegraph.svg)
+
+*Where the cycles go: `make flamegraph` output, about 20k `perf` samples of a warm order flow.
+Order-book insertion and matching dominate. Sampling profile for finding hot symbols, not a latency
+claim.*
+
+## Quick start
+
+Needs a C++20 compiler (GCC or Clang), CMake `>= 3.24`, and Ninja. The OCaml differential tests also
+need OCaml and dune (`brew install ocaml dune`).
+
+```bash
+make build     # configure + build (auto-configures on a fresh clone)
+make test      # unit / integration / property / concurrency suite
+make demo      # end-to-end local demo on loopback
+```
+
+`make demo` runs two things on loopback:
+
+1. **Replay and recovery.** Generates a deterministic synthetic command log (seed 42), inspects it
+   with `qsl-loginspect`, then rebuilds engine state from it with `qsl-replay`.
+2. **TCP round-trip.** Starts `qsl-gateway` on `127.0.0.1:9009`, sends a `NewOrder` and a `Heartbeat`
+   with `qsl-client`, and prints the `Ack` / `HeartbeatAck`.
+
+More targets: `make check` (format + build + test), `make asan` / `make tsan`, `make bench` /
+`make bench-diff` / `make bench-storage`, `make flamegraph`, `make perf-stat` / `make perf-record`,
+`make check-fixtures` / `make determinism`. The `qsl-perfeval` harness behind PERFORMANCE.md is a
+build target too.
+
+> The gateway is **unauthenticated** and binds **loopback only**. It is a local simulator for
+> demonstration, not a venue. Do not expose it on a public interface.
+
+## Status
+
+Feature-complete as a local simulator at v0.2.2 (4 tagged releases). It is **not** a real exchange,
+a trading strategy, or connected to live markets. Every number is a single-machine, in-process
+measurement, not production or end-to-end latency. All claims are self-certified; no external review
+has happened yet. See [honest limits](#honest-limits).
 
 ---
+
+## How it works
+
+Clients send fixed-width binary orders over TCP. A gateway runs deterministic pre-trade risk checks.
+A multi-symbol matching engine applies them and emits a strictly increasing event stream that feeds
+a market-data publisher and an append-only log. Replaying that log on a fresh engine rebuilds
+byte-identical state, so every run is reproducible and debuggable straight from the log.
 
 ## The numbers
 
 Measured on a bare-metal Apple M2 (aarch64), Fedora Asahi, GCC 16, Release. The hot path was profiled
 with `perf` and flamegraphs; the table compares the **v0.1.0 first release to v0.2.2** on the same
-host and harness (baseline storage, deep book). Full evidence and the honest mechanism in
-**[PERFORMANCE.md](PERFORMANCE.md)**.
+host and harness (baseline storage, deep book). Full evidence and the mechanism behind each change
+are in **[PERFORMANCE.md](PERFORMANCE.md)**.
 
 <table>
 <tr>
@@ -47,17 +96,18 @@ host and harness (baseline storage, deep book). Full evidence and the honest mec
 | Branch-miss rate | 2.01% | **1.68%** |
 | p50 / p99 latency | 83 / 209 ns | 83 / 209 ns |
 
-`-35%` allocations/order, `-7%` cycles/order, `-16%` branch misses, determinism preserved.
+`-35%` allocations/order, `-7%` cycles/order, branch-miss rate down 16% relative (0.33 points),
+determinism preserved. The latency distribution did not change; the win is allocations and cycles.
 
 </td>
 <td width="50%">
 
 | Quality bar | |
 |---|---|
-| Tests | **272** passing |
+| Tests | **272** passing (`make check`) |
 | Coverage | unit, integration, property, concurrency, shell |
-| Sanitizers | ASan + UBSan (aborting) + TSan, clean |
-| Determinism | snapshots byte-identical across GCC and Clang |
+| Sanitizers | ASan + UBSan (aborting) on the full suite; TSan on the concurrency tests |
+| Determinism | fixtures byte-identical across GCC and Clang |
 | Oracle | independent **OCaml** replay engine agrees |
 | Prices | integer ticks, never floating point |
 
@@ -66,37 +116,33 @@ host and harness (baseline storage, deep book). Full evidence and the honest mec
 </table>
 
 Cache-miss counters are reported as **unavailable**, not estimated: the Apple Silicon PMU does not
-expose them ([issue #90](https://github.com/div0rce/quant-systems-lab/issues/90)). Honesty over
-round numbers.
+expose them ([issue #90](https://github.com/div0rce/quant-systems-lab/issues/90)).
 
 ## Where the cycles go
 
-`make flamegraph` renders this with `perf --call-graph fp` and a dependency-free Python stackcollapse
-(no external FlameGraph toolkit). It captures roughly 20k samples of a warm, bounded order flow,
-fully symbolized, with zero `[unknown]` frames. Order-book insertion and matching dominate, exactly
-as the optimization work targeted.
-
-[![Matching-engine flamegraph](results/flamegraph.svg)](results/flamegraph.svg)
+The flamegraph at the top is rendered by `make flamegraph` with `perf --call-graph fp` and a
+dependency-free Python stackcollapse (no external FlameGraph toolkit). It captures roughly 20k
+samples of a warm, bounded order flow, fully symbolized, with zero `[unknown]` frames.
 
 > Software cpu-clock sampling for hot-symbol investigation, not a latency claim. Frame width is
-> proportional to on-CPU samples. The before/after call graphs that prove the tuning live in
+> proportional to on-CPU samples. The before/after call graphs behind the tuning live in
 > [docs/performance/](docs/performance/). GitHub renders the SVG statically; download the raw file
 > for interactive zoom and search.
 
 ## Microbenchmarks
 
 Single-process, in-process, hot-cache, Release. These **exclude** network I/O, disk `fsync`, the
-kernel/socket path, and allocator tuning. Useful for regression detection and honest
-order-of-magnitude framing only, never production throughput. One machine; numbers differ by
-hardware. Full output in [`results/latest.txt`](results/latest.txt).
+kernel/socket path, and allocator tuning. Useful for regression detection and order-of-magnitude
+framing only, never production throughput. One machine; numbers differ by hardware. Full output in
+[`results/latest.txt`](results/latest.txt).
 
 | Scenario (synthetic) | ns/op |
 |---|--:|
-| Order book add / modify / cancel | ~90 |
-| Protocol `NewOrder` encode + decode | ~16 |
-| Gateway session, crossing order with fill | ~102 |
-| Matching-engine flow (apply) | ~91 |
-| Replay from command log | ~101 |
+| Order book add / modify / cancel | 90.6 |
+| Protocol `NewOrder` encode + decode | 16.1 |
+| Gateway session, crossing order with fill | 102.3 |
+| Matching-engine flow (apply) | 91.4 |
+| Replay from command log | 101.3 |
 
 Reproduce with `make bench`. These micro scenarios hold a near-empty order index, so they do not
 exercise the deep-book steady state where the engine wins land (that is what [PERFORMANCE.md](PERFORMANCE.md)
@@ -141,39 +187,13 @@ Full design in [docs/architecture.md](docs/architecture.md). The tested guarante
   replays the same command streams and must compute the same snapshot. A seeded C++ property
   generator and a delta-debugging shrinker hunt for any disagreement and minimize it. This is
   cross-language differential testing, not a unit test.
-- **Profiled, then optimized, then proven.** The hot path was found with `perf` and flamegraphs,
+- **Profiled, then optimized, then measured.** The hot path was found with `perf` and flamegraphs,
   tuned (`try_emplace`, hash load-factor), and the win was documented with hardware counters in
   [PERFORMANCE.md](PERFORMANCE.md), including a correction where the counters disproved the original
   hypothesis.
 - **Hardened on purpose.** The acceptors survive `EINTR`, transient accept errors, and fd
   exhaustion; the UBSan gate aborts on the first violation (it used to silently recover); malformed
   frames, log records, and CLI args are rejected, not crashed on.
-
-## Quickstart
-
-Needs a C++20 compiler (Clang or GCC), CMake `>= 3.24`, and Ninja. The OCaml differential tests also
-need OCaml and dune (`brew install ocaml dune`).
-
-```bash
-make build     # configure + build (auto-configures on a fresh clone)
-make test      # unit / integration / property / concurrency suite
-make demo      # end-to-end local demo (see below)
-```
-
-`make demo` runs two things on loopback:
-
-1. **Replay and recovery.** Generates a deterministic synthetic command log (seed 42), inspects it
-   with `qsl-loginspect`, then rebuilds engine state from it with `qsl-replay`.
-2. **TCP round-trip.** Starts `qsl-gateway` on `127.0.0.1:9009`, sends a `NewOrder` and a `Heartbeat`
-   with `qsl-client`, and prints the `Ack` / `HeartbeatAck`.
-
-More targets: `make check` (format + build + test), `make asan` / `make tsan`, `make bench` /
-`make bench-diff` / `make bench-storage`, `make flamegraph`, `make perf-stat` / `make perf-record`,
-`make check-fixtures` / `make determinism`. The `qsl-perfeval` harness behind PERFORMANCE.md is a
-build target too.
-
-> The gateway is **unauthenticated** and binds **loopback only**. It is a local simulator for
-> demonstration, not a venue. Do not expose it on a public interface.
 
 ## Cross-language differential testing (OCaml)
 
@@ -184,7 +204,7 @@ unknown symbols, IOC/market, cancel/modify, multi-symbol); the C++ engine export
 replays the **commands only**; a differential test asserts its snapshot equals the C++ snapshot (best
 bid/ask, level aggregates, order counts, last seq, trade count); and a shrinker reduces any
 disagreement to a minimal counterexample. Fifty committed fixtures are golden-regenerated and
-hash-manifest checked so they cannot drift, and a CI seed sweep replays further seeds on the fly.
+hash-manifest checked so they cannot drift, and a CI sweep replays seeds 1 to 64 on the fly.
 
 This is cross-language differential plus property testing. It is **not** formal verification or a
 correctness proof. Architecture and the exact "what this proves and does not prove" in
@@ -218,15 +238,17 @@ ocaml/         independent replay      docs/         design docs, ADRs, PERFORMA
 scripts/       demo, bench, fixture, determinism, and perf/flamegraph helpers
 ```
 
-## Positioning
+## Review status
 
-Written to be defensible under technical questioning, not to impress with claims. Every claim is
-currently **self-certified** (no external review has happened yet); adversarial technical criticism
-is invited, see [docs/review_request.md](docs/review_request.md) with the auditable outcome record in
-[docs/review_feedback.md](docs/review_feedback.md). Conservative resume framing in
-[docs/recruiting_notes.md](docs/recruiting_notes.md). The build plan is in
+Every claim is currently **self-certified** (no external review has happened yet). Technical
+criticism is invited, see [docs/review_request.md](docs/review_request.md) with the auditable outcome record in
+[docs/review_feedback.md](docs/review_feedback.md). The build plan is in
 [MILESTONES.md](MILESTONES.md); incremental decisions in [PROGRESS.md](PROGRESS.md).
 
 Licensed under the [MIT License](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) for the
 branch-per-milestone workflow, [SECURITY.md](SECURITY.md) for the loopback-only network caveats, and
 [CHANGELOG.md](CHANGELOG.md) for history.
+
+---
+
+Built by Moustafa Nasr · [github.com/div0rce](https://github.com/div0rce) · [linkedin.com/in/mn801](https://www.linkedin.com/in/mn801)
