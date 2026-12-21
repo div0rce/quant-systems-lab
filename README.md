@@ -1,4 +1,4 @@
-# Quant Systems Lab
+<p align="center"><img src="docs/readme/banner.svg" alt="Quant Systems Lab" width="100%"></p>
 
 **A deterministic C++20 exchange simulator: binary TCP order gateway, price-time-priority matching engine, UDP market-data feed, and an append-only log whose replay rebuilds byte-identical state.**
 
@@ -70,6 +70,8 @@ has happened yet. See [honest limits](#honest-limits).
 ---
 
 ## How it works
+
+<p align="center"><img src="docs/readme/how-it-works.svg" alt="Animated diagram, step by step: 1. Orders arrive as binary or FIX-style frames. 2. The gateway runs risk checks. Bad orders bounce. 3. The C++ engine matches by price, then time. 4. Every event goes into an append-only log. 5. CI sends the same commands to an OCaml engine. 6. Events are diffed. Any difference fails the build." width="720"></p>
 
 Clients send fixed-width binary orders over TCP. A gateway runs deterministic pre-trade risk checks.
 A multi-symbol matching engine applies them and emits a strictly increasing event stream that feeds
